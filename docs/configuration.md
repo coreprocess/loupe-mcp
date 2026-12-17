@@ -20,7 +20,7 @@ All configuration comes from environment variables. For local use, `--env-file <
 | `LOUPE_AUTH_ACCESS_TOKEN_TTL` | `PT1H` | `entra-broker`: access token lifetime; roles are re-read from Entra at every refresh |
 | `LOUPE_AUTH_SESSION_TTL` | `P30D` | `entra-broker`: refresh token lifetime, after which users sign in again |
 | `LOUPE_AUTH_REQUIRED_ROLE` | `Loupe.User` | The one app role: it grants every tool |
-| `LOUPE_AUTH_SCOPE` | `Loupe.Access` | `entra`: name of the delegated scope; clients request `<public url>/mcp/<scope>` |
+| `LOUPE_AUTH_SCOPE` | `Loupe.Access` | `entra`: name of the delegated scope; clients request `<public url>/mcp/<scope>`. Applications that sign in without a user need only the app role |
 | `LOUPE_AUTH_ISSUER` | `https://login.microsoftonline.com/<tenant>/v2.0` | Entra issuer; `entra-broker` reads its endpoints from the issuer's discovery document (override for sovereign clouds or tests) |
 | `LOUPE_AUTH_JWKS_URI` | `https://login.microsoftonline.com/<tenant>/discovery/v2.0/keys` | Signing keys (override for sovereign clouds or tests) |
 | `LOUPE_AUTH_AUTHORIZATION_SERVER` | the issuer | `entra`: authorization server announced in the protected resource metadata |

@@ -38,7 +38,7 @@ resource "azuread_application" "loupe" {
     value                = "Loupe.User"
     display_name         = "Loupe.User"
     description          = "Upload documents and read them with this Loupe"
-    allowed_member_types = ["User"]
+    allowed_member_types = ["User", "Application"]
     enabled              = true
   }
 
@@ -61,6 +61,15 @@ resource "azuread_service_principal" "loupe" {
 
 resource "azuread_app_role_assignment" "users" {
   for_each = toset(var.users)
+
+  app_role_id         = random_uuid.user.result
+  principal_object_id = each.value
+  resource_object_id  = azuread_service_principal.loupe.object_id
+}
+
+# Applications sign in as themselves, without a user: the app role is their only permission.
+resource "azuread_app_role_assignment" "applications" {
+  for_each = toset(var.applications)
 
   app_role_id         = random_uuid.user.result
   principal_object_id = each.value

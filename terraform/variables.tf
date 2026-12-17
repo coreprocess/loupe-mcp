@@ -123,6 +123,12 @@ variable "users" {
   default     = []
 }
 
+variable "applications" {
+  description = "Object IDs of service principals (applications or managed identities) that get the app role Loupe.User and sign in without a user."
+  type        = list(string)
+  default     = []
+}
+
 variable "create_connector_secret" {
   description = "Create a client secret for the claude.ai custom connector (confidential client)."
   type        = bool

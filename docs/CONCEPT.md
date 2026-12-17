@@ -30,7 +30,6 @@ Unlike Periscope, Loupe is deployed **once** and serves every project whose user
 - Containers and media: e-mails, archives, e-invoices, audio and video. An agent unpacks them itself and uploads the parts it wants read.
 - Fetching documents from URLs or storage accounts. Documents only arrive through uploads.
 - Isolation of jobs between users (§7.3).
-- Machine-to-machine access without a user (e.g. CI pipelines with app-only tokens).
 
 ---
 
@@ -405,9 +404,9 @@ While the job runs, the manifest lists every document with its current status; a
 
 ### 7.2 Authentication
 
-Authentication is the same as Periscope's, and its implementation is taken over from Periscope: users sign in with Microsoft Entra ID, and there are no static API keys.
+Authentication is the same as Periscope's, and its implementation is taken over from Periscope: users sign in with Microsoft Entra ID, applications with their own Entra identity (`entra` mode only), and there are no static API keys.
 
-- **`entra` (direct mode):** Loupe is an OAuth 2.1 resource server. Protected Resource Metadata at `/.well-known/oauth-protected-resource/mcp` names Entra as authorization server. Tokens are validated against the tenant's JWKS: issuer, `aud` = the app's client ID, expiry, the scope `Loupe.Access`, the app role. This needs the MCP URL as Application ID URI on a domain verified in the tenant.
+- **`entra` (direct mode):** Loupe is an OAuth 2.1 resource server. Protected Resource Metadata at `/.well-known/oauth-protected-resource/mcp` names Entra as authorization server. Tokens are validated against the tenant's JWKS: issuer, `aud` = the app's client ID, expiry, the scope `Loupe.Access`, the app role. An application may also sign in as itself, without a user (client credentials, workload identity, a managed identity): it requests `<client ID>/.default` and needs the app role, but no scope. This needs the MCP URL as Application ID URI on a domain verified in the tenant.
 - **`entra-broker` (broker mode):** Loupe is the authorization server towards MCP clients (stateless dynamic client registration, PKCE, a consent page) and a confidential web client towards Entra. Use it when the host is not on a verified domain.
 - **`none`:** only with stdio or a localhost bind, for local development.
 

@@ -64,6 +64,8 @@ The module applies this configuration. If you configure Entra by hand, the order
    - `http://localhost` and `http://127.0.0.1` (mobile and desktop, for Claude Code)
 6. **Grant admin consent** for the scope.
 
+**Applications without a user.** A service that runs unattended can sign in as itself. Allow *Applications* as member type of the app role, and assign the role to the service's service principal or managed identity (module: `applications`). The service requests a token for `<client ID of the app registration>/.default` and sends it as bearer token; no scope is involved.
+
 ### Broker mode (`entra-broker`)
 
 1. **Add a web redirect URI** `https://loupe.example.com/oauth/callback`. No Application ID URI and no exposed scope are needed.
