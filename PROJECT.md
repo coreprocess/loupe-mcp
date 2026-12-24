@@ -73,7 +73,7 @@ git describe --tags --candidates=100 --match='v[0-9]*' --abbrev=4
 
 Pushing a tag triggers the release pipeline, which builds the image `ghcr.io/coreprocess/loupe-mcp:<major>.<minor>.<patch>` (and `:<major>.<minor>`) and embeds the version as `LOUPE_VERSION`. The deployment pins the image by version or digest.
 
-The configuration (environment variables), the tool interface, the upload and download endpoints and the result formats (manifest, page markup) are the public contract. Breaking any of them is a major change.
+The configuration (environment variables), the tool interface and the result formats (paths and overview of an export, page markup) are the public contract. Breaking any of them is a major change.
 
 ---
 

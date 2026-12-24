@@ -4,6 +4,7 @@ locals {
   env = merge({
     LOUPE_TRANSPORT                      = "http"
     LOUPE_PUBLIC_URL                     = var.public_url
+    LOUPE_ARTIFACT_HOSTS                 = join(",", var.artifact_hosts)
     LOUPE_AUTH                           = "entra"
     LOUPE_AUTH_TENANT_ID                 = data.azuread_client_config.current.tenant_id
     LOUPE_AUTH_CLIENT_ID                 = azuread_application.loupe.client_id
@@ -25,7 +26,7 @@ resource "azurerm_user_assigned_identity" "loupe" {
   tags                = var.tags
 }
 
-# Loupe's own store: uploads, job state and results.
+# Loupe's own store: copied documents, job state and results.
 resource "azurerm_storage_account" "store" {
   name                            = local.storage_name
   resource_group_name             = var.resource_group_name
@@ -83,30 +84,11 @@ resource "azurerm_role_assignment" "openai" {
   principal_id         = azurerm_user_assigned_identity.loupe.principal_id
 }
 
-# Key Vault Secrets User on the one secret, never on the whole vault.
-resource "azurerm_role_assignment" "signing_key" {
-  scope                = azurerm_key_vault_secret.signing_key.resource_versionless_id
-  role_definition_name = "Key Vault Secrets User"
-  principal_id         = azurerm_user_assigned_identity.loupe.principal_id
-}
-
 resource "azurerm_role_assignment" "registry" {
   count                = var.registry == null ? 0 : 1
   scope                = var.registry.id
   role_definition_name = "AcrPull"
   principal_id         = azurerm_user_assigned_identity.loupe.principal_id
-}
-
-resource "random_password" "signing_key" {
-  length  = 64
-  special = false
-}
-
-resource "azurerm_key_vault_secret" "signing_key" {
-  name         = "${var.name}-signing-key"
-  key_vault_id = var.key_vault_id
-  value        = random_password.signing_key.result
-  content_type = "loupe signing key"
 }
 
 resource "azurerm_container_app" "loupe" {
@@ -127,12 +109,6 @@ resource "azurerm_container_app" "loupe" {
       server   = registry.value.server
       identity = azurerm_user_assigned_identity.loupe.id
     }
-  }
-
-  secret {
-    name                = "signing-key"
-    key_vault_secret_id = azurerm_key_vault_secret.signing_key.versionless_id
-    identity            = azurerm_user_assigned_identity.loupe.id
   }
 
   ingress {
@@ -165,11 +141,6 @@ resource "azurerm_container_app" "loupe" {
         }
       }
 
-      env {
-        name        = "LOUPE_SIGNING_KEY"
-        secret_name = "signing-key"
-      }
-
       liveness_probe {
         transport = "HTTP"
         path      = "/healthz"
@@ -184,5 +155,5 @@ resource "azurerm_container_app" "loupe" {
     }
   }
 
-  depends_on = [azurerm_role_assignment.signing_key, azurerm_role_assignment.store]
+  depends_on = [azurerm_role_assignment.store]
 }

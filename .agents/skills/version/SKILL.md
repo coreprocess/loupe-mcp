@@ -19,7 +19,7 @@ Loupe is consumed by deployments that pin an image version and by agents that ca
 
 - **Configuration:** environment variable names, accepted values and defaults (`docs/configuration.md`).
 - **Tools:** tool names, input parameters, and the shape of their responses (`submit`, `get_job`, `read_result`, …), including the quality levels.
-- **Result formats:** the manifest, the result file layout and page markup (`docs/CONCEPT.md` §2, §6), the upload and download URL schemes and their responses.
+- **Result formats:** the paths and the overview of an export, and the page markup (`docs/CONCEPT.md` §2, §6.6).
 - **Terraform module:** input variables and outputs (`terraform/`).
 - **Accepted inputs:** a file type or name that was accepted before but is refused now is a contract change for its users, even when it is the right change.
 
@@ -29,9 +29,9 @@ Pick the **highest applicable** level from the table. If any commit since the la
 
 | Level | Bump from `vX.Y.Z` | Use when at least one commit since the last tag... |
 |-------|---------------------|----------------------------------------------------|
-| `major` | `v(X+1).0.0` | Breaks the public contract: a removed or renamed environment variable, a changed default that alters behavior, a removed or renamed tool or parameter, an incompatible change to the manifest or result format, a removed Terraform variable or output, or an input type that is no longer accepted. |
+| `major` | `v(X+1).0.0` | Breaks the public contract: a removed or renamed environment variable, a changed default that alters behavior, a removed or renamed tool or parameter, an incompatible change to the overview or result format, a removed Terraform variable or output, or an input type that is no longer accepted. |
 | `minor` | `vX.(Y+1).0` | Adds something without breaking existing usage: a new input type, a new tool or optional parameter, a new optional environment variable, a new Terraform input with a default, a new field in a response. |
-| `patch` | `vX.Y.(Z+1)` | Backward-compatible polish only: bug fixes, upload-check fixes that close a gap without refusing legitimate files, internal refactors, dependency bumps, build/CI changes, doc edits, repo hygiene. |
+| `patch` | `vX.Y.(Z+1)` | Backward-compatible polish only: bug fixes, link-check and type-check fixes that close a gap without refusing legitimate files, internal refactors, dependency bumps, build/CI changes, doc edits, repo hygiene. |
 
 ### Mapping by commit type (fallback heuristic)
 
@@ -45,7 +45,7 @@ When the semantic table is ambiguous, fall back to the commit's `[<type>]` prefi
 | `[refactor]` (internal only) | `patch` |
 | `[fix]` / `[build]` / `[ci]` / `[docs]` / `[chore]` only | `patch` |
 
-Always read the commit **body** (and the diff if needed) before classifying — a `[refactor]` or `[fix]` subject can hide a changed default, a renamed variable or a stricter upload check.
+Always read the commit **body** (and the diff if needed) before classifying — a `[refactor]` or `[fix]` subject can hide a changed default, a renamed variable or a stricter check.
 
 ### Pre-1.0 mode
 

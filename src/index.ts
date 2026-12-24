@@ -3,12 +3,13 @@ process.env.TZ = 'UTC';
 
 import type { Server } from 'node:http';
 import { StdioServerTransport } from '@modelcontextprotocol/server/stdio';
+import { Artifacts } from './artifacts/artifacts.ts';
 import { loadConfig } from './config/env.ts';
 import { errorMessage } from './core/errors.ts';
 import { createLoggers } from './core/logger.ts';
 import { Semaphore } from './core/semaphore.ts';
-import { Signer } from './core/signing.ts';
 import { VERSION } from './core/version.ts';
+import { JobCopier } from './jobs/copier.ts';
 import { JobRunner } from './jobs/runner.ts';
 import { JobService } from './jobs/service.ts';
 import { PDF_READER_ENTRY, PdfReaderHost } from './reading/pdf/host.ts';
@@ -20,7 +21,6 @@ import { AzureBlobStore } from './store/azureblob.ts';
 import { FilesystemStore } from './store/filesystem.ts';
 import type { Store } from './store/store.ts';
 import { createMcpServer, type ToolContext } from './tools/tools.ts';
-import { UploadService } from './uploads/uploads.ts';
 
 const USAGE = `loupe-mcp ${VERSION} — MCP server that reads documents for AI agents
 
@@ -28,6 +28,7 @@ Usage: loupe-mcp [--env-file <path>]...
 
 All configuration comes from environment variables (see docs/configuration.md).
   LOUPE_TRANSPORT=stdio|http   stdio for local use (default), http for deployments
+  LOUPE_ARTIFACT_HOSTS         artifact services whose links are accepted (required for http)
   LOUPE_DOCUMENT_INTELLIGENCE_ENDPOINT, LOUPE_OPENAI_ENDPOINT, …
 
 Options:
@@ -75,11 +76,9 @@ const parseArgs = (argv: string[]): string[] => {
 
 const main = async (): Promise<void> => {
     for (const file of parseArgs(process.argv.slice(2))) process.loadEnvFile(file);
-    if (process.env.LOUPE_TRANSPORT !== 'http' && process.env.LOUPE_PORT === undefined) process.env.LOUPE_PORT = '0';
     const config = loadConfig();
     const loggers = createLoggers({ level: config.logLevel, auditLog: config.auditLog, transport: config.transport });
     const { log } = loggers;
-    if (config.signingKeyGenerated) log.info('signing key generated for this process');
 
     const store: Store =
         config.store.kind === 'filesystem'
@@ -100,59 +99,54 @@ const main = async (): Promise<void> => {
         loggers,
     });
     const runner = new JobRunner({ store, reader, limits: config.limits, loggers });
-    const uploads = new UploadService(store, config.limits, config.retentionMs);
+    const wake = () => runner.wake();
+    const copier = new JobCopier({ store, limits: config.limits, loggers, wake });
     const jobs = new JobService({
         store,
-        uploads,
+        artifacts: new Artifacts(config.artifactHosts),
+        copier,
         limits: config.limits,
         retentionMs: config.retentionMs,
         loggers,
-        wake: () => runner.wake(),
+        wake,
     });
-    const signer = new Signer(config.signingKey);
+    const context: ToolContext = { config, jobs, loggers };
 
-    let publicUrl = config.publicUrl;
-    const context: ToolContext = { config, uploads, jobs, signer, loggers, publicUrl: () => publicUrl };
-    const app = createHttpApp(
-        config,
-        context,
-        { store, jobs, uploads, signer, loggers },
-        { mcp: config.transport === 'http' }
-    );
-    const { server, port } = await listen(app, config.host, config.port);
-    if (!process.env.LOUPE_PUBLIC_URL)
-        publicUrl = `http://${config.host === '0.0.0.0' ? '127.0.0.1' : config.host}:${port}`;
-    runner.start();
-    log.info({ transport: config.transport, port, publicUrl, store: config.store.kind }, 'loupe started');
-
+    let server: Server | undefined;
     let stopping = false;
-    const shutdown = async (http: Server, reason: string): Promise<void> => {
+    const shutdown = async (reason: string): Promise<void> => {
         if (stopping) return;
         stopping = true;
         log.info({ reason }, 'shutting down');
         clearInterval(sweeper);
-        http.close();
-        await runner.shutdown();
+        server?.close();
+        await Promise.all([copier.shutdown(), runner.shutdown()]);
         loggers.log.flush();
         loggers.audit.flush();
         setTimeout(() => process.exit(0), 200).unref();
     };
 
-    if (config.transport === 'stdio') {
-        const mcp = createMcpServer(context);
-        await mcp.connect(new StdioServerTransport());
-        const onClosed = () => void shutdown(server, 'stdin closed');
-        if (process.stdin.readableEnded || process.stdin.destroyed) onClosed();
-        process.stdin.once('end', onClosed).once('close', onClosed);
-    }
-
     const sweeper = setInterval(
         () => void jobs.sweep().catch((error: unknown) => log.warn({ err: error }, 'sweep failed')),
         SWEEP_INTERVAL_MS
     );
-    process.on('SIGTERM', () => void shutdown(server, 'SIGTERM'));
-    process.on('SIGINT', () => void shutdown(server, 'SIGINT'));
+    process.on('SIGTERM', () => void shutdown('SIGTERM'));
+    process.on('SIGINT', () => void shutdown('SIGINT'));
     process.on('unhandledRejection', (error) => log.error({ err: error }, 'unhandled rejection'));
+
+    if (config.transport === 'stdio') {
+        const mcp = createMcpServer(context);
+        await mcp.connect(new StdioServerTransport());
+        const onClosed = () => void shutdown('stdin closed');
+        if (process.stdin.readableEnded || process.stdin.destroyed) onClosed();
+        process.stdin.once('end', onClosed).once('close', onClosed);
+    } else {
+        const listener = await listen(createHttpApp(config, context), config.host, config.port);
+        server = listener.server;
+        log.info({ port: listener.port, publicUrl: config.publicUrl }, 'listening');
+    }
+    runner.start();
+    log.info({ transport: config.transport, store: config.store.kind }, 'loupe started');
 };
 
 main().catch((error: unknown) => {

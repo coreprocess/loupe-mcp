@@ -1,14 +1,15 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import sharp from 'sharp';
-import { pageContent, renderResult, resultPath } from '../../src/jobs/results.ts';
+import { DOCUMENT_TYPES } from '../../src/documents/types.ts';
+import type { JobRecord, JobState } from '../../src/jobs/model.ts';
+import { pageContent, renderResult, resultPaths } from '../../src/jobs/results.ts';
 import { fallbackPage, UNREADABLE_PAGE } from '../../src/reading/accurate/fallback.ts';
 import { PAGE_PROMPT } from '../../src/reading/accurate/prompt.ts';
 import { userText } from '../../src/reading/accurate/transcribe.ts';
 import { DocumentError } from '../../src/reading/errors.ts';
 import { imagePageCount, pageImage } from '../../src/reading/images.ts';
 import { splitLayoutPages } from '../../src/reading/services/document-intelligence.ts';
-import { DOCUMENT_TYPES } from '../../src/uploads/types.ts';
 
 const blank = (width: number, height: number) =>
     sharp({ create: { width, height, channels: 3, background: '#ffffff' } })
@@ -154,6 +155,50 @@ describe('result files', () => {
         const element = body.subarray(second.byteOffset, second.byteOffset + second.byteLength).toString('utf8');
         assert.equal(element, '<page number="4">\n<p>Two</p>\n</page>\n\n');
         assert.equal(pageContent(element), '<p>Two</p>');
-        assert.equal(resultPath('a b/ü.pdf', 'markdown'), 'documents/a%20b%2F%C3%BC.pdf.md');
+    });
+
+    /** The paths of these documents, all read as Markdown; one without a name to read is a failed one. */
+    const pathsOf = (names: string[], failed: string[] = []) => {
+        const job: JobRecord = {
+            jobId: 'j_1',
+            source: { path: '/documents' },
+            quality: 'fast',
+            createdAt: '',
+            expiresAt: '',
+            createdBy: 'user-1',
+            queueEntry: '',
+            files: names.map((name) => ({ name, bytes: 1 })),
+        };
+        const state: JobState = {
+            jobId: 'j_1',
+            status: 'completed',
+            updatedAt: '',
+            documents: names.map((name) =>
+                failed.includes(name) ? { status: 'failed' } : { status: 'succeeded', format: 'markdown' }
+            ),
+        };
+        return resultPaths(job, state);
+    };
+
+    it('names results after their documents, or by number where that is no path', () => {
+        assert.deepEqual(pathsOf(['a b/ü.pdf', 'bad.pdf', 'x'.repeat(253), 'a\\b.pdf'], ['bad.pdf']), [
+            'documents/a b/ü.pdf.md',
+            undefined,
+            'documents-by-number/3.md',
+            'documents-by-number/4.md',
+        ]);
+    });
+
+    it('never makes one result the folder of another', () => {
+        assert.deepEqual(pathsOf(['report.pdf', 'report.pdf.md/page.pdf', 'report.pdf.md/x/y.pdf']), [
+            'documents-by-number/1.md',
+            'documents/report.pdf.md/page.pdf.md',
+            'documents/report.pdf.md/x/y.pdf.md',
+        ]);
+        assert.deepEqual(pathsOf(['a/b.md/c.pdf', 'a/b']), ['documents/a/b.md/c.pdf.md', 'documents-by-number/2.md']);
+        assert.deepEqual(pathsOf(['report.pdf', 'report.pdf.md/page.pdf'], ['report.pdf.md/page.pdf']), [
+            'documents/report.pdf.md',
+            undefined,
+        ]);
     });
 });

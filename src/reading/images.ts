@@ -7,7 +7,7 @@
 import { createCanvas, loadImage } from '@napi-rs/canvas';
 import decodeHeic from 'heic-decode';
 import sharp, { type Sharp } from 'sharp';
-import { DOCUMENT_TYPES, type DocumentType } from '../uploads/types.ts';
+import { DOCUMENT_TYPES, type DocumentType } from '../documents/types.ts';
 import { DocumentError } from './errors.ts';
 import type { VisionImage } from './services/vision.ts';
 

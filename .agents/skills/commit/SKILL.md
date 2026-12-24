@@ -22,14 +22,14 @@ Pick the **one** type that best matches the dominant change:
 | Type | Use when the change is to... |
 |------|------------------------------|
 | `feature` | A new feature or user-visible enhancement: an input type, a tool capability, a tool parameter, a configuration option, a Terraform module input. |
-| `fix` | A bug fix. Prefer `fix` over `feature`/`refactor` when repairing a defect — including a gap in upload or token checks. |
+| `fix` | A bug fix. Prefer `fix` over `feature`/`refactor` when repairing a defect — including a gap in link or token checks. |
 | `refactor` | Internal restructuring with no behavior change. |
 | `build` | Build system, dependencies, tooling (`package.json`, `pnpm-lock.yaml`, `tsconfig*.json`, `biome.json`, `Dockerfile`). |
 | `ci` | CI / release configuration (`.github/workflows/`). |
 | `docs` | Documentation (`README.md`, `PROJECT.md`, `AGENTS.md`, `docs/`). |
 | `chore` | Anything else (`.gitignore`, repo hygiene). |
 
-When in doubt between two types, pick the one closer to the user-visible intent. A bug repair inside a feature is `fix`. Wiring a new dependency that exists *for* a new feature is `feature`, not `build`. A dependency bump that a parser of uploaded files depends on (pdf.js, sharp, the HEIC decoder, the ZIP reader) is still `build`, but its body says that the hostile-file tests passed.
+When in doubt between two types, pick the one closer to the user-visible intent. A bug repair inside a feature is `fix`. Wiring a new dependency that exists *for* a new feature is `feature`, not `build`. A dependency bump that a parser of documents depends on (pdf.js, sharp, the HEIC decoder, the ZIP reader) is still `build`, but its body says that the hostile-file tests passed.
 
 ## Subject rules
 
@@ -75,7 +75,7 @@ Include a body only when it adds non-obvious context. Skip it for trivial or sel
 - [ ] Subject describes the change, not the file.
 - [ ] Body (if present) is separated by a blank line and explains *why*.
 - [ ] Body lines wrap at ~72 characters.
-- [ ] `pnpm lint`, `pnpm typecheck` and `pnpm test` pass; `pnpm test:integration` if a reading pipeline, upload, job, result or server change is included.
+- [ ] `pnpm lint`, `pnpm typecheck` and `pnpm test` pass; `pnpm test:integration` if a reading pipeline, artifact, job, result or server change is included.
 - [ ] No internal names, hosts or credentials in the message or the diff.
 - [ ] **No AI attribution anywhere in the message** — no `Co-Authored-By:` trailer for any
       model or agent, no "Generated with …" line. Absolutely prohibited, even when the
@@ -92,10 +92,10 @@ Each TIFF page becomes its own vision call, so a fax with twenty
 pages is transcribed in full instead of only its first page.
 ```
 
-Upload check fix, no body:
+Link check fix, no body:
 
 ```
-[fix] Refuse upload names with encoded slashes
+[fix] Refuse links with a query
 ```
 
 Internal restructuring:
@@ -132,7 +132,7 @@ Repo hygiene:
 
 - `[Feature] add heic support` — capitalized type, lowercase subject. Should be `[feature] Add HEIC support`. Type stays lowercase; subject begins capitalized.
 - `[feature] added heic support` — past tense. Should be `[feature] Add HEIC support`.
-- `[fix] Update uploads.ts` — names the file, not the change. Should describe what changed (e.g. `[fix] Refuse a second PUT of the same file name`).
+- `[fix] Update client.ts` — names the file, not the change. Should describe what changed (e.g. `[fix] Retry a file after a broken connection`).
 - `[chore] Misc updates` — too vague. Pick a specific subject, or split the commit.
 - Adding a body that restates the subject. If the body would only repeat the diff or the subject, omit it.
 

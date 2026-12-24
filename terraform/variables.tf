@@ -27,7 +27,7 @@ variable "container_app_environment_id" {
 variable "image" {
   description = "Container image, pinned to a version or digest."
   type        = string
-  default     = "ghcr.io/coreprocess/loupe-mcp:0.1.0"
+  default     = "ghcr.io/coreprocess/loupe-mcp:0.2.0"
 }
 
 variable "registry" {
@@ -46,6 +46,16 @@ variable "public_url" {
   validation {
     condition     = can(regex("^https://[^/]+$", var.public_url))
     error_message = "public_url must be https://<host> without path or trailing slash."
+  }
+}
+
+variable "artifact_hosts" {
+  description = "Artifact services whose links Loupe accepts (LOUPE_ARTIFACT_HOSTS), each as its public address, optionally followed by the address Loupe calls instead, e.g. \"https://lighttable.example.com\" or \"https://lighttable.example.com=http://lighttable.internal:8080\"."
+  type        = list(string)
+
+  validation {
+    condition     = length(var.artifact_hosts) > 0 && alltrue([for host in var.artifact_hosts : can(regex("^https://[^/=,\\s]+(=https?://[^/=,\\s]+)?$", host))])
+    error_message = "artifact_hosts needs at least one entry, each https://<host> or https://<host>=http(s)://<internal host>, without path or trailing slash."
   }
 }
 
@@ -100,13 +110,8 @@ variable "settings" {
   default     = {}
 }
 
-variable "key_vault_id" {
-  description = "Key Vault for the signing key. The Loupe identity gets Key Vault Secrets User on that secret, not on the vault."
-  type        = string
-}
-
 variable "retention_days" {
-  description = "Days uploads, jobs and results are kept (LOUPE_RETENTION); the lifecycle rule deletes one day later."
+  description = "Days a job is kept with its documents and results (LOUPE_RETENTION); the lifecycle rule deletes one day later."
   type        = number
   default     = 2
 }

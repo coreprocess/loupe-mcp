@@ -133,6 +133,7 @@ describe('entra broker (OAuth authorization server in front of Entra)', () => {
             clientAssertionFile: join(dir, 'token'),
             assertionIdentity: undefined,
             redirectUris: ['https://claude.ai/api/mcp/auth_callback'],
+            signingKey: randomBytes(32),
             accessTokenTtlMs: 3_600_000,
             sessionTtlMs: 30 * 86_400_000,
             issuer: `${entra.origin}/${TENANT}/v2.0`,
@@ -140,7 +141,7 @@ describe('entra broker (OAuth authorization server in front of Entra)', () => {
             authorizationServer: undefined,
         };
         authConfig = auth;
-        const broker = new EntraBroker(auth, base, randomBytes(32), nullLoggers());
+        const broker = new EntraBroker(auth, base, nullLoggers());
         const server = express();
         server.use(broker.router());
         server.post(
@@ -566,7 +567,6 @@ describe('entra broker (OAuth authorization server in front of Entra)', () => {
             const broker = new EntraBroker(
                 { ...authConfig, clientAssertionFile: undefined, assertionIdentity: 'mi-client-id' },
                 base,
-                randomBytes(32),
                 nullLoggers()
             );
             const server = express();

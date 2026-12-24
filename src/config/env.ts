@@ -1,7 +1,7 @@
-import { randomBytes } from 'node:crypto';
 import { z } from 'zod';
+import { type ArtifactHost, parseArtifactHosts } from '../artifacts/hosts.ts';
 import { parseIsoDuration } from '../core/duration.ts';
-import { LoupeError } from '../core/errors.ts';
+import { errorMessage, LoupeError } from '../core/errors.ts';
 
 export interface AuthConfig {
     mode: 'entra' | 'entra-broker' | 'none';
@@ -16,6 +16,8 @@ export interface AuthConfig {
     assertionIdentity: string | undefined;
     /** entra-broker: redirect URIs MCP clients may register, besides loopback. */
     redirectUris: string[];
+    /** entra-broker: root of the keys that sign and seal the OAuth tokens. */
+    signingKey: Buffer | undefined;
     accessTokenTtlMs: number;
     sessionTtlMs: number;
     /** Overrides for non-public clouds and tests. Defaults derive from the tenant. */
@@ -40,8 +42,8 @@ export interface ServiceConfig {
 
 export interface LimitsConfig {
     maxFileBytes: number;
-    uploadMaxFiles: number;
-    uploadMaxBytes: number;
+    jobMaxFiles: number;
+    jobMaxBytes: number;
     maxPages: number;
     accurateMaxPages: number;
     maxJobDurationMs: number;
@@ -59,9 +61,8 @@ export interface Config {
     auth: AuthConfig;
     store: StoreConfig;
     retentionMs: number;
-    urlTtlMs: number;
-    signingKey: Buffer;
-    signingKeyGenerated: boolean;
+    /** The artifact services links may point to; empty only in stdio mode. */
+    artifactHosts: ArtifactHost[];
     documentIntelligence: ServiceConfig;
     openai: ServiceConfig;
     vision: { model: string; reasoningEffort: string };
@@ -109,13 +110,23 @@ const urlVar = (env: Env, name: string): string => {
     return raw.replace(/\/+$/, '');
 };
 
+const artifactHostsVar = (env: Env, name: string): ArtifactHost[] => {
+    const raw = env[name];
+    if (!raw) return [];
+    try {
+        return parseArtifactHosts(raw);
+    } catch (error) {
+        return fail(name, errorMessage(error));
+    }
+};
+
 const REASONING_EFFORTS = ['minimal', 'low', 'medium', 'high'] as const;
 
 /** Loads the full configuration from environment variables. */
 export const loadConfig = (env: Env = process.env): Config => {
     const transport = enumVar(env, 'LOUPE_TRANSPORT', ['stdio', 'http'] as const, 'stdio');
     const port = intVar(env, 'LOUPE_PORT', 8080, 0);
-    const host = env.LOUPE_HOST ?? (transport === 'http' ? '0.0.0.0' : '127.0.0.1');
+    const host = env.LOUPE_HOST ?? '0.0.0.0';
 
     const authMode = enumVar(
         env,
@@ -141,8 +152,9 @@ export const loadConfig = (env: Env = process.env): Config => {
                 'entra-broker needs a client assertion file, LOUPE_AUTH_ASSERTION_IDENTITY or LOUPE_AUTH_CLIENT_SECRET'
             );
         }
-        if (!env.LOUPE_SIGNING_KEY)
-            fail('LOUPE_SIGNING_KEY', 'required for entra-broker auth (it also seals OAuth tokens)');
+        if (!env.LOUPE_AUTH_SIGNING_KEY) {
+            fail('LOUPE_AUTH_SIGNING_KEY', 'required for entra-broker auth: it signs and seals the OAuth tokens');
+        }
         if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(env.LOUPE_AUTH_TENANT_ID ?? '')) {
             fail('LOUPE_AUTH_TENANT_ID', 'entra-broker needs the tenant ID (GUID), not a domain');
         }
@@ -177,25 +189,17 @@ export const loadConfig = (env: Env = process.env): Config => {
         fail('LOUPE_STORE_ACCOUNT_URL', 'required for the azureblob store');
     }
 
-    let signingKey: Buffer;
-    let signingKeyGenerated = false;
-    if (env.LOUPE_SIGNING_KEY) {
-        signingKey = Buffer.from(env.LOUPE_SIGNING_KEY, 'utf8');
-        if (signingKey.length < 32) fail('LOUPE_SIGNING_KEY', 'must be at least 32 bytes');
-    } else {
-        if (transport === 'http' && storeKind === 'azureblob') {
-            fail('LOUPE_SIGNING_KEY', 'required when the store is shared across replicas');
-        }
-        signingKey = randomBytes(32);
-        signingKeyGenerated = true;
+    const signingKey = authMode === 'entra-broker' ? Buffer.from(env.LOUPE_AUTH_SIGNING_KEY ?? '', 'utf8') : undefined;
+    if (signingKey && signingKey.length < 32) fail('LOUPE_AUTH_SIGNING_KEY', 'must be at least 32 bytes');
+
+    const artifactHosts = artifactHostsVar(env, 'LOUPE_ARTIFACT_HOSTS');
+    if (transport === 'http' && artifactHosts.length === 0) {
+        fail('LOUPE_ARTIFACT_HOSTS', 'required for http: documents and results only pass through artifacts');
     }
 
     const retentionMs = durationVar(env, 'LOUPE_RETENTION', 'P2D');
-    const urlTtlMs = durationVar(env, 'LOUPE_URL_TTL', 'PT1H');
     const maxJobDurationMs = durationVar(env, 'LOUPE_MAX_JOB_DURATION', 'PT12H');
-    if (retentionMs <= maxJobDurationMs + urlTtlMs) {
-        fail('LOUPE_RETENTION', 'must exceed LOUPE_MAX_JOB_DURATION plus LOUPE_URL_TTL');
-    }
+    if (retentionMs <= maxJobDurationMs) fail('LOUPE_RETENTION', 'must exceed LOUPE_MAX_JOB_DURATION');
 
     const maxPages = intVar(env, 'LOUPE_MAX_PAGES', 2000);
 
@@ -214,6 +218,7 @@ export const loadConfig = (env: Env = process.env): Config => {
             clientAssertionFile,
             assertionIdentity: env.LOUPE_AUTH_ASSERTION_IDENTITY,
             redirectUris,
+            signingKey,
             accessTokenTtlMs: durationVar(env, 'LOUPE_AUTH_ACCESS_TOKEN_TTL', 'PT1H'),
             sessionTtlMs: durationVar(env, 'LOUPE_AUTH_SESSION_TTL', 'P30D'),
             issuer: env.LOUPE_AUTH_ISSUER,
@@ -228,9 +233,7 @@ export const loadConfig = (env: Env = process.env): Config => {
             dir: env.LOUPE_STORE_DIR ?? './.loupe/store',
         },
         retentionMs,
-        urlTtlMs,
-        signingKey,
-        signingKeyGenerated,
+        artifactHosts,
         documentIntelligence: {
             endpoint: urlVar(env, 'LOUPE_DOCUMENT_INTELLIGENCE_ENDPOINT'),
             key: env.LOUPE_DOCUMENT_INTELLIGENCE_KEY || undefined,
@@ -242,8 +245,8 @@ export const loadConfig = (env: Env = process.env): Config => {
         },
         limits: {
             maxFileBytes: intVar(env, 'LOUPE_MAX_FILE_BYTES', 128 * 1024 * 1024),
-            uploadMaxFiles: intVar(env, 'LOUPE_UPLOAD_MAX_FILES', 1000),
-            uploadMaxBytes: intVar(env, 'LOUPE_UPLOAD_MAX_BYTES', 10 * 1024 ** 3),
+            jobMaxFiles: intVar(env, 'LOUPE_JOB_MAX_FILES', 1000),
+            jobMaxBytes: intVar(env, 'LOUPE_JOB_MAX_BYTES', 10 * 1024 ** 3),
             maxPages,
             accurateMaxPages: intVar(env, 'LOUPE_ACCURATE_MAX_PAGES', 100, 0),
             maxJobDurationMs,

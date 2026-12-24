@@ -1,7 +1,7 @@
 # Loupe coding standards
 
 Conventions for this repository, read from the outside in: the general rules that apply
-everywhere, then the rules that keep uploads, the store and the reading pipeline safe, then
+everywhere, then the rules that keep artifacts, the store and the reading pipeline safe, then
 workflow.
 
 This file is the one instruction set for every coding agent: Codex, GitHub Copilot, and Cursor
@@ -13,8 +13,8 @@ workflows (commit, version) are skills under `.agents/skills/`. `.claude` is a s
 
 - Always write correct, best practice, bug free, fully functional and working code.
 - Follow the DRY (Don't Repeat Yourself) and YAGNI (You Aren't Gonna Need It) principles.
-- Focus on easy and readable code, over being performant — except on the hot paths of
-  uploads and downloads (streaming, hashing, Range responses), where throughput matters.
+- Focus on easy and readable code, over being performant — except on the hot path of copying
+  documents (streaming, hashing), where throughput matters.
 - Keep files focused on one responsibility; split a file when it starts mixing concerns.
 - Use early returns whenever possible to make the code more readable.
 - Use descriptive variable, function and constant names.
@@ -33,27 +33,30 @@ workflows (commit, version) are skills under `.agents/skills/`. `.claude` is a s
 - Biome owns formatting and linting of code; run `pnpm format`, never hand-format against it.
   Markdown is not formatted by Biome.
 - Run `pnpm lint`, `pnpm typecheck` and `pnpm test` before committing; run
-  `pnpm test:integration` (needs Docker) when a reading pipeline, uploads, jobs, results or the
+  `pnpm test:integration` (needs Docker) when a reading pipeline, artifacts, jobs, results or the
   server changed.
 
-## Uploads, store and reading
+## Artifacts, store and reading
 
-Uploaded files are untrusted, and every agent with the app role shares one deployment
+Documents are untrusted, and every agent with the app role shares one deployment
 (`docs/CONCEPT.md` §7).
 
-- Loupe talks only to its store, Azure Document Intelligence, Azure OpenAI and Entra ID. Never
-  add a code path that fetches a URL taken from a request or a document.
+- Loupe talks only to its store, the configured artifact services, Azure Document Intelligence,
+  Azure OpenAI and Entra ID. The one URL taken from a request is a link to an artifact, and only
+  `src/artifacts/` calls it, after checking its origin. Never fetch a URL from a document.
+- Links are secrets: never in a log, an audit entry, an error message or the store. Redirects are
+  not followed, and everything the artifact service answers is parsed with a schema.
 - Every check fails closed: a file type, name, token or configuration value it does not fully
   understand is refused.
-- Every local parser of uploaded content runs with limits: pdf.js in its child process with
+- Every local parser of document content runs with limits: pdf.js in its child process with
   memory and time limits, image decoding with a pixel limit, ZIP reading with entry-count and
-  size limits. A change to type detection, name rules, token signing or these limits comes with
+  size limits. A change to type detection, link and path rules or these limits comes with
   unit tests and a hostile-file or attack case in the integration tests.
-- Uploaded files are write-once and never served back. Content taken from a document reaches the
-  vision model only between the request's fence markers.
-- Downloads are served by Loupe only, exactly as stored: never hand out storage account URLs or
-  SAS tokens, never compress in transit, never serve internal files (`job.json`, `state.json`,
-  `cancel.json`, uploads, the queue).
+- A copied file is committed only when its size and checksum are right. Content taken from a
+  document reaches the vision model only between the request's fence markers.
+- Results leave Loupe only through `read_result` and `export_result`, exactly as stored: never hand
+  out addresses of Loupe or the storage account, SAS tokens or internal files (`job.json`,
+  `state.json`, `cancel.json`, copied documents, the queue).
 - Only the lease holder of a job writes its state.
 
 ## Documentation

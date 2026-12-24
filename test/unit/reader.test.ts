@@ -1,11 +1,11 @@
 import assert from 'node:assert/strict';
 import { after, before, beforeEach, describe, it } from 'node:test';
 import sharp from 'sharp';
+import { DOCUMENT_TYPES, type DocumentType } from '../../src/documents/types.ts';
 import { DocumentError } from '../../src/reading/errors.ts';
 import { parsePageSelection } from '../../src/reading/pages.ts';
 import type { DocumentReader } from '../../src/reading/reader.ts';
 import type { Quality, ReadRequest } from '../../src/reading/types.ts';
-import { DOCUMENT_TYPES, type DocumentType } from '../../src/uploads/types.ts';
 import { MockServices } from '../helpers/mock-services.ts';
 import { makeOffice } from '../helpers/office.ts';
 import { makePdf } from '../helpers/pdf.ts';

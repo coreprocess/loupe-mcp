@@ -1,4 +1,4 @@
-import type { DocumentType } from '../uploads/types.ts';
+import type { DocumentType } from '../documents/types.ts';
 import type { PageRange } from './pages.ts';
 
 export type Quality = 'fast' | 'accurate';

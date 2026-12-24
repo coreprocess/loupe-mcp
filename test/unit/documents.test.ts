@@ -1,10 +1,10 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import { strToU8, unzipSync, zipSync } from 'fflate';
+import { DOCM_MAIN_PART, DOCX_MAIN_PART, detectType } from '../../src/documents/detect.ts';
+import { DOCUMENT_TYPES } from '../../src/documents/types.ts';
+import { bufferReader, readZipDirectory, readZipEntry, replaceZipEntry, ZipError } from '../../src/documents/zip.ts';
 import { prepareForAnalysis } from '../../src/reading/office.ts';
-import { DOCM_MAIN_PART, DOCX_MAIN_PART, detectType } from '../../src/uploads/detect.ts';
-import { DOCUMENT_TYPES } from '../../src/uploads/types.ts';
-import { bufferReader, readZipDirectory, readZipEntry, replaceZipEntry, ZipError } from '../../src/uploads/zip.ts';
 import { makeOffice } from '../helpers/office.ts';
 import { makePdf } from '../helpers/pdf.ts';
 

@@ -1,4 +1,5 @@
 import type { Readable } from 'node:stream';
+import { buffer } from 'node:stream/consumers';
 import { DefaultAzureCredential } from '@azure/identity';
 import { BlobServiceClient, type ContainerClient, RestError } from '@azure/storage-blob';
 import { LoupeError } from '../core/errors.ts';
@@ -36,23 +37,36 @@ export class AzureBlobStore implements Store {
         });
     }
 
-    async create(path: string, body: Readable, contentType: string): Promise<void> {
+    async replace(path: string, body: Buffer | string, contentType: string, etag: string): Promise<string | undefined> {
+        const data = typeof body === 'string' ? Buffer.from(body) : body;
         try {
-            await this.#container.getBlockBlobClient(path).uploadStream(body, UPLOAD_BLOCK_BYTES, UPLOAD_CONCURRENCY, {
+            // one request, unlike `uploadData` with a large body
+            const written = await this.#container.getBlockBlobClient(path).upload(data, data.length, {
                 blobHTTPHeaders: { blobContentType: contentType },
-                conditions: { ifNoneMatch: '*' },
+                conditions: { ifMatch: etag },
             });
+            return written.etag;
         } catch (error) {
-            if (statusOf(error) === 409 || statusOf(error) === 412) {
-                throw new LoupeError('conflict', 'The object exists already');
-            }
+            if (statusOf(error) === 412 || statusOf(error) === 404) return undefined;
             throw error;
         }
     }
 
-    async get(path: string): Promise<Buffer | undefined> {
+    async putStream(path: string, body: Readable, contentType: string): Promise<void> {
+        await this.#container.getBlockBlobClient(path).uploadStream(body, UPLOAD_BLOCK_BYTES, UPLOAD_CONCURRENCY, {
+            blobHTTPHeaders: { blobContentType: contentType },
+        });
+    }
+
+    async get(path: string, signal?: AbortSignal): Promise<Buffer | undefined> {
         try {
-            return await this.#container.getBlobClient(path).downloadToBuffer();
+            // one request, so the body is of one version; downloadToBuffer asks for the size first and
+            // cuts off an object that grows in between
+            const { readableStreamBody } = await this.#container
+                .getBlobClient(path)
+                .download(0, undefined, { abortSignal: signal });
+            if (!readableStreamBody) throw new LoupeError('internal', 'Empty download stream');
+            return await buffer(readableStreamBody);
         } catch (error) {
             if (statusOf(error) === 404) return undefined;
             throw error;
@@ -79,19 +93,6 @@ export class AzureBlobStore implements Store {
             };
         } catch (error) {
             if (statusOf(error) === 404) return undefined;
-            throw error;
-        }
-    }
-
-    async stream(path: string, range?: { offset: number; length: number }): Promise<Readable> {
-        try {
-            const response = await this.#container
-                .getBlobClient(path)
-                .download(range?.offset ?? 0, range ? Math.max(range.length, 1) : undefined);
-            if (!response.readableStreamBody) throw new LoupeError('internal', 'Empty download stream');
-            return response.readableStreamBody as Readable;
-        } catch (error) {
-            if (statusOf(error) === 404) throw new LoupeError('not_found', `Not found: ${path}`);
             throw error;
         }
     }

@@ -1,6 +1,6 @@
 /**
- * Error types that cross module boundaries. Every error that reaches an MCP client or an HTTP
- * response is a LoupeError with a stable code.
+ * Error types that cross module boundaries. Every error that reaches an MCP client is a
+ * LoupeError with a stable code.
  */
 
 export type ErrorCode =
@@ -9,11 +9,11 @@ export type ErrorCode =
     | 'not_found'
     | 'expired'
     | 'forbidden'
-    | 'unauthorized'
     | 'conflict'
     | 'too_large'
-    | 'unsupported_type'
     | 'limit_exceeded'
+    | 'unavailable'
+    | 'invalid_response'
     | 'internal';
 
 export class LoupeError extends Error {

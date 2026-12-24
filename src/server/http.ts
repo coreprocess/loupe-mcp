@@ -8,28 +8,18 @@ import { EntraBroker } from '../auth/broker.ts';
 import { authEndpoints, claimsOf, createEntraVerifier, protectedResourceMetadata } from '../auth/entra.ts';
 import type { Config } from '../config/env.ts';
 import { createMcpServer, type ToolContext } from '../tools/tools.ts';
-import { type DownloadDeps, downloadHandler } from './download.ts';
-import { type UploadDeps, uploadHandler } from './upload.ts';
 
 const MAX_BODY = 1024 * 1024;
 
-export interface HttpOptions {
-    /** Serve the MCP endpoint (http transport); stdio mode serves only the data plane. */
-    mcp: boolean;
-}
+/** An event stream carries a sign of life this often, so proxies with short idle timeouts keep it open. */
+const KEEP_ALIVE_MS = 5000;
 
 /**
  * Builds the Express app: RFC 9728 metadata, the MCP endpoint (stateless Streamable HTTP,
- * POST only) behind Entra bearer auth (or Loupe's own Entra-backed authorization server),
- * the data plane (uploads and downloads) and a health check.
- * No compression middleware anywhere: SSE and stored files must pass through unchanged.
+ * POST only) behind Entra bearer auth (or Loupe's own Entra-backed authorization server)
+ * and a health check. No compression middleware anywhere: SSE must pass through unchanged.
  */
-export const createHttpApp = (
-    config: Config,
-    context: ToolContext,
-    data: DownloadDeps & UploadDeps,
-    options: HttpOptions
-) => {
+export const createHttpApp = (config: Config, context: ToolContext) => {
     const app = express();
     app.disable('x-powered-by');
     app.set('etag', false);
@@ -45,72 +35,63 @@ export const createHttpApp = (
         res.json({ status: 'ok' });
     });
 
-    const download = downloadHandler(data);
-    app.get('/r/:token/*rest', (req, res) => void download(req, res));
-    app.head('/r/:token/*rest', (req, res) => void download(req, res));
-    const upload = uploadHandler(data);
-    app.put('/u/*rest', (req, res) => void upload(req, res));
-    app.all('/u/*rest', (_req, res) => {
-        res.status(405)
-            .set('Allow', 'PUT')
-            .json({ error: { code: 'method_not_allowed', message: 'Only PUT' } });
-    });
-
-    if (options.mcp) {
-        const mcp = toNodeHandler(
-            createMcpHandler(() => createMcpServer(context), { legacy: 'stateless' }),
-            {
-                maxRequestBodySize: MAX_BODY,
-            }
-        );
-        const handlers: express.RequestHandler[] = [];
-        const requireRole = (req: Request, res: Response, next: NextFunction) => {
-            const claims = claimsOf((req as Request & { auth?: Parameters<typeof claimsOf>[0] }).auth);
-            if (!claims?.roles.includes(config.auth.requiredRole)) {
-                res.status(403).json({
-                    error: 'insufficient_role',
-                    error_description: `The app role '${config.auth.requiredRole}' is required`,
-                });
-                return;
-            }
-            next();
-        };
-        if (config.auth.mode === 'entra') {
-            const endpoints = authEndpoints(config.auth, context.publicUrl());
-            app.get('/.well-known/oauth-protected-resource/mcp', (_req, res) => {
-                res.json(protectedResourceMetadata(endpoints));
-            });
-            app.get('/.well-known/oauth-protected-resource', (_req, res) => {
-                res.json(protectedResourceMetadata(endpoints));
-            });
-            handlers.push(
-                requireBearerAuth({
-                    verifier: createEntraVerifier(config.auth, endpoints),
-                    requiredScopes: [endpoints.scope],
-                    resourceMetadataUrl: endpoints.metadataUrl,
-                }) as express.RequestHandler,
-                requireRole
-            );
+    const mcp = toNodeHandler(
+        createMcpHandler(() => createMcpServer(context), {
+            legacy: 'stateless',
+            responseMode: 'sse',
+            keepAliveMs: KEEP_ALIVE_MS,
+        }),
+        {
+            maxRequestBodySize: MAX_BODY,
         }
-        if (config.auth.mode === 'entra-broker') {
-            const broker = new EntraBroker(config.auth, context.publicUrl(), config.signingKey, context.loggers);
-            app.use(broker.router());
-            handlers.push(
-                requireBearerAuth({
-                    verifier: broker.verifier(),
-                    requiredScopes: [],
-                    resourceMetadataUrl: broker.metadataUrl,
-                }) as express.RequestHandler,
-                requireRole
-            );
+    );
+    const handlers: express.RequestHandler[] = [];
+    const requireRole = (req: Request, res: Response, next: NextFunction) => {
+        const claims = claimsOf((req as Request & { auth?: Parameters<typeof claimsOf>[0] }).auth);
+        if (!claims?.roles.includes(config.auth.requiredRole)) {
+            res.status(403).json({
+                error: 'insufficient_role',
+                error_description: `The app role '${config.auth.requiredRole}' is required`,
+            });
+            return;
         }
-        app.post('/mcp', ...handlers, express.json({ limit: MAX_BODY }), (req, res) => void mcp(req, res, req.body));
-        app.all('/mcp', (_req, res) => {
-            res.status(405)
-                .set('Allow', 'POST')
-                .json({ jsonrpc: '2.0', error: { code: -32000, message: 'Method not allowed' }, id: null });
+        next();
+    };
+    if (config.auth.mode === 'entra') {
+        const endpoints = authEndpoints(config.auth, config.publicUrl);
+        app.get('/.well-known/oauth-protected-resource/mcp', (_req, res) => {
+            res.json(protectedResourceMetadata(endpoints));
         });
+        app.get('/.well-known/oauth-protected-resource', (_req, res) => {
+            res.json(protectedResourceMetadata(endpoints));
+        });
+        handlers.push(
+            requireBearerAuth({
+                verifier: createEntraVerifier(config.auth, endpoints),
+                requiredScopes: [endpoints.scope],
+                resourceMetadataUrl: endpoints.metadataUrl,
+            }) as express.RequestHandler,
+            requireRole
+        );
     }
+    if (config.auth.mode === 'entra-broker') {
+        const broker = new EntraBroker(config.auth, config.publicUrl, context.loggers);
+        app.use(broker.router());
+        handlers.push(
+            requireBearerAuth({
+                verifier: broker.verifier(),
+                requiredScopes: [],
+                resourceMetadataUrl: broker.metadataUrl,
+            }) as express.RequestHandler,
+            requireRole
+        );
+    }
+    app.post('/mcp', ...handlers, express.json({ limit: MAX_BODY }), (req, res) => void mcp(req, res, req.body));
+    app.all('/mcp', (_req, res) => {
+        res.status(405)
+            .set('Allow', 'POST')
+            .json({ jsonrpc: '2.0', error: { code: -32000, message: 'Method not allowed' }, id: null });
+    });
 
     app.use((_req, res) => {
         res.status(404).json({ error: 'not found' });

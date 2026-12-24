@@ -157,7 +157,9 @@ export class EntraBroker {
     #entra: Promise<{ endpoints: EntraEndpoints; jwks: ReturnType<typeof createRemoteJWKSet> }> | undefined;
     #assertionCredential: ManagedIdentityCredential | undefined;
 
-    constructor(auth: AuthConfig, publicUrl: string, signingKey: Buffer, loggers: Loggers) {
+    constructor(auth: AuthConfig, publicUrl: string, loggers: Loggers) {
+        const { signingKey } = auth;
+        if (!signingKey) throw new Error('entra-broker needs a signing key');
         this.#auth = auth;
         this.#issuer = publicUrl;
         this.#resource = `${publicUrl}/mcp`;

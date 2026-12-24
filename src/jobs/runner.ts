@@ -5,9 +5,12 @@ import { DocumentError } from '../reading/errors.ts';
 import { parsePageSelection } from '../reading/pages.ts';
 import type { ReadRequest, ReadResult } from '../reading/types.ts';
 import { jobIdOfQueueEntry, paths } from '../store/paths.ts';
-import { getJson, putJson, type Store } from '../store/store.ts';
-import { FINAL_DOCUMENT_STATUSES, type JobRecord, type JobState } from './model.ts';
-import { extensionOf, manifestOf, renderResult } from './results.ts';
+import { getJson, type Store } from '../store/store.ts';
+import { JobLease } from './lease.ts';
+import { endUnread, FINAL_DOCUMENT_STATUSES, isFinalJobStatus, type JobRecord, type JobState } from './model.ts';
+import { extensionOf, renderResult } from './results.ts';
+import { StateFile } from './state-file.ts';
+import { INTERRUPTED, OUT_OF_TIME, Stop } from './stop.ts';
 
 /**
  * Runs jobs (concept §6.4). Every replica polls the queue and leases jobs; only the lease holder
@@ -17,22 +20,8 @@ import { extensionOf, manifestOf, renderResult } from './results.ts';
  */
 
 const POLL_INTERVAL_MS = 2000;
-const LEASE_SECONDS = 60;
-const RENEW_INTERVAL_MS = 15_000;
 const STATE_WRITE_INTERVAL_MS = 5000;
 const SHUTDOWN_GRACE_MS = 5000;
-
-/** Why a running document was stopped. */
-type StopReason = 'cancel' | 'deadline' | 'shutdown' | 'lease-lost';
-
-class Stop extends Error {
-    readonly reason: StopReason;
-
-    constructor(reason: StopReason) {
-        super(`stopped: ${reason}`);
-        this.reason = reason;
-    }
-}
 
 /** What reads a document: the document reader, or a stand-in in tests. */
 export interface Reader {
@@ -42,14 +31,12 @@ export interface Reader {
 interface ActiveJob {
     job: JobRecord;
     state: JobState;
-    leaseId: string;
+    stateFile: StateFile;
+    lease: JobLease;
     running: Map<number, AbortController>;
     cancelRequested: boolean;
     dirty: boolean;
     lastWrite: number;
-    /** Set once the lease is gone: nothing more is written. */
-    lost: boolean;
-    renewTimer: NodeJS.Timeout;
     writing: Promise<void>;
 }
 
@@ -103,16 +90,41 @@ export class JobRunner {
         }
     }
 
-    /** Leases the job and continues it where it stands. */
+    /** Leases the job, unless another replica holds it, and starts on it. */
     async #take(entry: string, jobId: string): Promise<void> {
-        const leaseId = await this.#store.acquireLease(entry, LEASE_SECONDS);
-        if (!leaseId) return;
-        const [job, state] = await Promise.all([
+        const lease = await JobLease.acquire(this.#store, entry);
+        if (!lease) return;
+        try {
+            await this.#open(lease, jobId);
+        } catch (error) {
+            lease.stop();
+            throw error;
+        }
+        const active = this.#active.get(jobId);
+        if (!active) return;
+        await this.#check(active);
+        await this.#write(active);
+    }
+
+    /** Continues the leased job where it stands, or takes it off the queue when nothing is left to do. */
+    async #open(lease: JobLease, jobId: string): Promise<void> {
+        const [job, stored] = await Promise.all([
             getJson<JobRecord>(this.#store, paths.job(jobId)),
-            getJson<JobState>(this.#store, paths.state(jobId)),
+            StateFile.open(this.#store, lease, jobId),
         ]);
-        if (!job || !state) {
-            await this.#store.deleteLeased(entry, leaseId);
+        if (!(await lease.renew())) return;
+        // a holder that died after it ended the job leaves the entry behind
+        if (!job || !stored || isFinalJobStatus(stored.state.status)) {
+            await lease.deleteEntry();
+            return;
+        }
+        const { state, file: stateFile } = stored;
+        // whoever copied the documents is gone, and the link with it
+        if (state.status === 'copying') {
+            endUnread(state, INTERRUPTED);
+            await stateFile.write(state);
+            await lease.deleteEntry();
+            this.#loggers.log.warn({ jobId }, 'copying was interrupted');
             return;
         }
         // documents that were running when the previous holder stopped start again
@@ -128,34 +140,23 @@ export class JobRunner {
         const active: ActiveJob = {
             job,
             state,
-            leaseId,
+            stateFile,
+            lease,
             running: new Map(),
             cancelRequested: false,
             dirty: true,
             lastWrite: 0,
-            lost: false,
-            renewTimer: setInterval(() => void this.#renew(active), RENEW_INTERVAL_MS),
             writing: Promise.resolve(),
         };
         this.#active.set(jobId, active);
+        lease.lost.addEventListener('abort', () => this.#lose(active), { once: true });
         this.#loggers.log.info({ jobId, documents: job.files.length }, 'job taken');
-        await this.#check(active);
-        await this.#write(active);
-    }
-
-    async #renew(active: ActiveJob): Promise<void> {
-        if (active.lost) return;
-        const renewed = await this.#store.renewLease(active.job.queueEntry, active.leaseId).catch(() => false);
-        if (!renewed) this.#lose(active);
     }
 
     /** The lease is gone: another replica may hold the job now, so this one stops without writing. */
     #lose(active: ActiveJob): void {
-        if (active.lost) return;
-        active.lost = true;
-        clearInterval(active.renewTimer);
         this.#active.delete(active.job.jobId);
-        for (const controller of active.running.values()) controller.abort(new Stop('lease-lost'));
+        for (const controller of active.running.values()) controller.abort(active.lease.lost.reason);
         this.#loggers.log.warn({ jobId: active.job.jobId }, 'job lease lost');
     }
 
@@ -167,10 +168,7 @@ export class JobRunner {
             for (const controller of active.running.values()) controller.abort(new Stop('cancel'));
         }
         if (Date.now() > Date.parse(active.job.createdAt) + this.#limits.maxJobDurationMs) {
-            this.#settleQueued(active, {
-                status: 'failed',
-                error: { code: 'timeout', message: 'The job reached its maximum duration' },
-            });
+            this.#settleQueued(active, { status: 'failed', error: OUT_OF_TIME });
             for (const controller of active.running.values()) controller.abort(new Stop('deadline'));
         }
         await this.#completeIfDone(active);
@@ -225,9 +223,9 @@ export class JobRunner {
         if (!file) return;
         const document = active.state.documents[index] as JobState['documents'][number];
         try {
-            const content = await this.#store.get(paths.uploadFile(job.uploadId, file.key));
-            if (!content || createHash('sha256').update(content).digest('hex') !== file.sha256) {
-                throw new DocumentError('internal', 'The uploaded file is no longer available');
+            const content = await this.#store.get(paths.source(job.jobId, index));
+            if (!content || !file.type || createHash('sha256').update(content).digest('hex') !== file.sha256) {
+                throw new DocumentError('internal', 'The copied file is no longer available');
             }
             const result = await this.#reader.read({
                 name: file.name,
@@ -268,10 +266,7 @@ export class JobRunner {
             } else if (stop === 'cancel') {
                 active.state.documents[index] = { status: 'cancelled' };
             } else if (stop === 'deadline') {
-                active.state.documents[index] = {
-                    status: 'failed',
-                    error: { code: 'timeout', message: 'The job reached its maximum duration' },
-                };
+                active.state.documents[index] = { status: 'failed', error: OUT_OF_TIME };
             } else if (error instanceof DocumentError) {
                 active.state.documents[index] = {
                     status: 'failed',
@@ -286,18 +281,17 @@ export class JobRunner {
             }
         }
         active.dirty = true;
-        if (!active.lost && !this.#stopping) await this.#write(active);
+        if (!active.lease.lost.aborted && !this.#stopping) await this.#write(active);
     }
 
-    /** Writes state and manifest, one write at a time per job. */
+    /** Writes the state, one write at a time per job. */
     #write(active: ActiveJob): Promise<void> {
         const next = active.writing.then(async () => {
-            if (active.lost || !active.dirty) return;
+            if (active.lease.lost.aborted || !active.dirty) return;
             active.dirty = false;
             active.lastWrite = Date.now();
             active.state.updatedAt = new Date().toISOString();
-            await putJson(this.#store, paths.state(active.job.jobId), active.state);
-            await putJson(this.#store, paths.manifest(active.job.jobId), manifestOf(active.job, active.state));
+            await active.stateFile.write(active.state);
         });
         active.writing = next.catch((error: unknown) => {
             active.dirty = true;
@@ -307,16 +301,20 @@ export class JobRunner {
     }
 
     async #completeIfDone(active: ActiveJob): Promise<void> {
-        if (active.lost || this.#stopping || !this.#active.has(active.job.jobId)) return;
+        if (active.lease.lost.aborted || this.#stopping || !this.#active.has(active.job.jobId)) return;
         if (active.running.size > 0) return;
         if (!active.state.documents.every((document) => FINAL_DOCUMENT_STATUSES.has(document.status))) return;
         this.#active.delete(active.job.jobId);
-        clearInterval(active.renewTimer);
         active.state.status = active.cancelRequested ? 'cancelled' : 'completed';
         active.state.completedAt = new Date().toISOString();
         active.dirty = true;
         await this.#write(active);
-        await this.#store.deleteLeased(active.job.queueEntry, active.leaseId).catch((error: unknown) => {
+        if (active.dirty) {
+            // not written: the lease lapses, and whoever takes the job next ends it
+            active.lease.stop();
+            return;
+        }
+        await active.lease.deleteEntry().catch((error: unknown) => {
             this.#loggers.log.warn({ err: error, jobId: active.job.jobId }, 'queue entry not deleted');
         });
         this.#loggers.log.info({ jobId: active.job.jobId, status: active.state.status }, 'job finished');
@@ -332,17 +330,16 @@ export class JobRunner {
         await this.#polling;
         const jobs = [...this.#active.values()];
         for (const active of jobs) {
-            clearInterval(active.renewTimer);
             for (const controller of active.running.values()) controller.abort(new Stop('shutdown'));
         }
         const deadline = Date.now() + SHUTDOWN_GRACE_MS;
         while (this.#inFlight > 0 && Date.now() < deadline) await new Promise((resolve) => setTimeout(resolve, 50));
         for (const active of jobs) {
-            if (active.lost) continue;
+            if (active.lease.lost.aborted) continue;
             for (const [index] of active.running) active.state.documents[index] = { status: 'queued' };
             active.dirty = true;
             await this.#write(active);
-            await this.#store.releaseLease(active.job.queueEntry, active.leaseId);
+            await active.lease.release();
         }
         this.#active.clear();
     }

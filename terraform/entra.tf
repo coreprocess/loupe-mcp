@@ -27,9 +27,9 @@ resource "azuread_application" "loupe" {
       type                       = "User"
       enabled                    = true
       admin_consent_display_name = "Access Loupe"
-      admin_consent_description  = "Upload documents to Loupe and read them."
+      admin_consent_description  = "Have documents read by Loupe."
       user_consent_display_name  = "Access Loupe"
-      user_consent_description   = "Upload documents to Loupe and read them."
+      user_consent_description   = "Have documents read by Loupe."
     }
   }
 
@@ -37,7 +37,7 @@ resource "azuread_application" "loupe" {
     id                   = random_uuid.user.result
     value                = "Loupe.User"
     display_name         = "Loupe.User"
-    description          = "Upload documents and read them with this Loupe"
+    description          = "Have documents read by this Loupe"
     allowed_member_types = ["User", "Application"]
     enabled              = true
   }

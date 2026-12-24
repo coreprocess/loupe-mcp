@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
-import { createReadStream, createWriteStream } from 'node:fs';
-import { link, mkdir, open, readdir, readFile, rename, rm, stat, unlink, writeFile } from 'node:fs/promises';
+import { createWriteStream } from 'node:fs';
+import { mkdir, open, readdir, readFile, rename, rm, stat, unlink, writeFile } from 'node:fs/promises';
 import { dirname, join, relative, resolve, sep } from 'node:path';
 import type { Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
@@ -42,25 +42,33 @@ export class FilesystemStore implements Store {
         await rename(temp, full);
     }
 
-    async create(path: string, body: Readable): Promise<void> {
+    /** One process owns the store, so no other one writes between looking and writing. */
+    async replace(
+        path: string,
+        body: Buffer | string,
+        _contentType: string,
+        etag: string
+    ): Promise<string | undefined> {
+        if ((await this.head(path))?.etag !== etag) return undefined;
+        await this.put(path, body);
+        return (await this.head(path))?.etag;
+    }
+
+    async putStream(path: string, body: Readable): Promise<void> {
         const full = this.#path(path);
         await mkdir(dirname(full), { recursive: true });
         const temp = this.#temp(full);
         try {
             await pipeline(body, createWriteStream(temp));
-            // link() refuses an existing target atomically: of two concurrent creates exactly one succeeds
-            await link(temp, full).catch((error: NodeJS.ErrnoException) => {
-                if (error.code === 'EEXIST') throw new LoupeError('conflict', 'The object exists already');
-                throw error;
-            });
+            await rename(temp, full);
         } finally {
             await rm(temp, { force: true });
         }
     }
 
-    async get(path: string): Promise<Buffer | undefined> {
+    async get(path: string, signal?: AbortSignal): Promise<Buffer | undefined> {
         try {
-            return await readFile(this.#path(path));
+            return await readFile(this.#path(path), { signal });
         } catch (error) {
             if ((error as NodeJS.ErrnoException).code === 'ENOENT') return undefined;
             throw error;
@@ -93,16 +101,6 @@ export class FilesystemStore implements Store {
             if ((error as NodeJS.ErrnoException).code === 'ENOENT') return undefined;
             throw error;
         }
-    }
-
-    async stream(path: string, range?: { offset: number; length: number }): Promise<Readable> {
-        const full = this.#path(path);
-        await stat(full).catch(() => {
-            throw new LoupeError('not_found', `Not found: ${path}`);
-        });
-        if (!range) return createReadStream(full);
-        if (range.length === 0) return createReadStream(full, { start: 1, end: 0 });
-        return createReadStream(full, { start: range.offset, end: range.offset + range.length - 1 });
     }
 
     async *list(prefix: string): AsyncIterable<ListedObject> {

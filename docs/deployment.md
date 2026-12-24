@@ -4,27 +4,26 @@ Loupe runs as one deployment that several projects share. This guide uses the Te
 
 ## 1. Prerequisites
 
-- A Container Apps environment. Loupe reaches no private data sources, only its store, Azure Document Intelligence, Azure OpenAI and Entra ID, so any environment works, including one that belongs to another application.
+- A Container Apps environment. Loupe reaches no private data sources, only its store, the artifact service, Azure Document Intelligence, Azure OpenAI and Entra ID, so any environment works, including one that belongs to another application.
+- An **artifact service** such as Lighttable, e.g. `https://lighttable.example.com`, that Loupe can reach. Documents and results only pass through it. If Loupe should call it on an internal address, name both (step 2).
 - An **Azure Document Intelligence** resource, and an **Azure OpenAI** resource with a deployment of the vision model (default name `gpt-5.6-luna`). Both may be shared with other applications; their region or data zone decides where documents are processed.
 - A **verified custom domain** for the Container App, e.g. `https://loupe.example.com`, either on the Container App's own ingress (with a managed certificate) or on a gateway in front. Requirements:
   - no response buffering (`/mcp` uses server-sent events);
-  - request size and duration must admit an upload of `LOUPE_MAX_FILE_BYTES` (128 MiB by default);
-  - idle timeouts of about 10 seconds are fine.
-- A Key Vault for the signing key.
+  - idle timeouts of about 10 seconds are fine; a call may take up to 45 seconds in all.
 - Permission to create Entra app registrations, and an Entra group for the people who may use Loupe.
 
 ## 2. Terraform
 
 ```hcl
 module "loupe" {
-  source = "github.com/coreprocess/loupe-mcp//terraform?ref=v0.1.0"
+  source = "github.com/coreprocess/loupe-mcp//terraform?ref=v0.2.0"
 
   name                         = "loupe-tst"
   resource_group_name          = "rg-shared-tst"
   location                     = "westeurope"
   container_app_environment_id = azurerm_container_app_environment.main.id
-  key_vault_id                 = azurerm_key_vault.main.id
   public_url                   = "https://loupe.example.com"
+  artifact_hosts               = ["https://lighttable.example.com"] # or "https://lighttable.example.com=http://lighttable.internal:8080"
 
   document_intelligence = { id = azurerm_cognitive_account.documents.id, endpoint = azurerm_cognitive_account.documents.endpoint }
   openai                = { id = azurerm_cognitive_account.openai.id, endpoint = azurerm_cognitive_account.openai.endpoint }
@@ -39,7 +38,6 @@ The module creates:
 - **A user-assigned identity for Loupe**, with *Cognitive Services User* on the Document Intelligence resource and *Cognitive Services OpenAI User* on the Azure OpenAI resource. No API keys are needed.
 - **A private storage account** for the store, with a container that the identity gets *Storage Blob Data Contributor* on (that container only), and a lifecycle rule one day after the retention as the backstop behind Loupe's own deletion.
 - **The Entra app registration** described in step 3.
-- **The signing key** in Key Vault, readable by the identity (that secret only).
 - **The Container App**, with at least one replica, so open jobs keep running. More replicas share the jobs through the queue.
 
 Point the custom domain at the `fqdn` output. Further settings (`LOUPE_ACCURATE_MAX_PAGES`, concurrency, limits) go into `settings`.
@@ -73,7 +71,7 @@ The module applies this configuration. If you configure Entra by hand, the order
 3. **Add a credential**, preferably a federated identity credential for Loupe's managed identity (issuer `https://login.microsoftonline.com/<tenant>/v2.0`, subject = the identity's principal ID, audience `api://AzureADTokenExchange`), and set `LOUPE_AUTH_ASSERTION_IDENTITY` to the identity's client ID. Alternatively set `LOUPE_AUTH_CLIENT_SECRET`.
 4. **Grant admin consent** for `openid profile offline_access`.
 
-Set `LOUPE_AUTH=entra-broker`, `LOUPE_AUTH_TENANT_ID`, `LOUPE_AUTH_CLIENT_ID`, `LOUPE_PUBLIC_URL` and `LOUPE_SIGNING_KEY`.
+Set `LOUPE_AUTH=entra-broker`, `LOUPE_AUTH_TENANT_ID`, `LOUPE_AUTH_CLIENT_ID`, `LOUPE_PUBLIC_URL` and `LOUPE_AUTH_SIGNING_KEY`, a random secret of at least 32 bytes that all replicas share. Loupe signs and seals its OAuth tokens with it; the other modes need no key.
 
 ## 4. Connect Claude
 
@@ -93,12 +91,31 @@ claude mcp add --transport http --client-id <client-id> --callback-port 8765 lou
 
 **In broker mode** clients register themselves: `claude mcp add --transport http loupe https://loupe.example.com/mcp`.
 
-**Uploads and downloads from cloud sessions.** Connector traffic needs no network allowlist, but `curl` from the cloud sandbox does: add the Loupe hostname to the cloud environment's allowed domains (custom network access).
+**Files.** An agent needs the artifact service next to Loupe: it puts documents there, passes Loupe a read link, and gets results through an upload link. Loupe's own hostname needs no entry in the network allowlist of a cloud sandbox, because nothing but connector traffic goes there.
 
 ## 5. Operations
 
-- **Audit log.** JSON lines on stdout (`stream: "audit"`): every tool call, upload (name, bytes, SHA-256, detected type, client IP), document read, URL issuance and download. Document content and transcripts are never logged.
-- **Retention.** Uploads, jobs and results expire after `LOUPE_RETENTION` (default 2 days); Loupe deletes them every 10 minutes, and the lifecycle rule one day later is the backstop.
-- **Access logs.** Upload and download URLs carry a bearer token in the path (`/u/<token>/…`, `/r/<token>/…`). Do not let an ingress, gateway or proxy log those paths; Loupe audits every upload and download itself.
+- **Audit log.** JSON lines on stdout (`stream: "audit"`): every tool call, with the artifact's ID and version, every document copied (name, bytes, SHA-256, detected type) and every document read. Links, document content and transcripts are never logged.
+- **Retention.** Jobs expire with their documents and results after `LOUPE_RETENTION` (default 2 days); Loupe deletes them every 10 minutes, and the lifecycle rule one day later is the backstop.
+- **Restarts.** A replica that stops hands its running jobs to another one. Only a job that is still copying its documents ends, as `failed` with `interrupted`, because links are never stored; agents submit it again.
 - **Health.** `GET /healthz`.
 - **Throughput.** `LOUPE_ANALYSIS_CONCURRENCY` and `LOUPE_VISION_CONCURRENCY` are per replica; keep their sum over all replicas within the rate limits of the Document Intelligence resource and the vision model deployment. Throttling is retried for up to 10 minutes per call.
+
+## 6. Updating from 0.1
+
+Version 0.2 takes documents from artifacts and exports results to them; uploads to Loupe and downloads from it are gone.
+
+1. **Provide an artifact service** and set `LOUPE_ARTIFACT_HOSTS` (module: `artifact_hosts`). It is required for http; Loupe does not start without it.
+2. **Rename the settings.** Loupe ignores the old names:
+
+   | 0.1 | 0.2 |
+   |---|---|
+   | `LOUPE_SIGNING_KEY` | `LOUPE_AUTH_SIGNING_KEY`, only for `entra-broker` |
+   | `LOUPE_UPLOAD_MAX_FILES` | `LOUPE_JOB_MAX_FILES` |
+   | `LOUPE_UPLOAD_MAX_BYTES` | `LOUPE_JOB_MAX_BYTES` |
+   | `LOUPE_URL_TTL` | none |
+
+   **Keep the value of the signing key** in broker mode: with another one, everybody has to sign in again. Without `LOUPE_AUTH_SIGNING_KEY`, Loupe does not start in this mode. The other modes need no key any more.
+3. **Terraform module:** remove `key_vault_id`. The module no longer needs a Key Vault and deletes the signing key it created there.
+4. **Let open jobs finish before you update.** Their documents belong to uploads, which version 0.2 does not read, so what is still open fails. Results of finished jobs stay readable until they expire.
+5. **Agents** no longer find `create_upload`, and `get_job` names no download address. They pass `submit` a read link and get all results with `export_result` ([Connect Claude](#4-connect-claude)).

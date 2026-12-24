@@ -6,7 +6,7 @@
 import type { LimitsConfig } from '../config/env.ts';
 import type { Loggers } from '../core/logger.ts';
 import type { Semaphore } from '../core/semaphore.ts';
-import { DOCUMENT_TYPES, isTextDocumentType } from '../uploads/types.ts';
+import { DOCUMENT_TYPES, isTextDocumentType } from '../documents/types.ts';
 import { fallbackPage } from './accurate/fallback.ts';
 import { type DocumentContext, type PageInputs, transcribePage } from './accurate/transcribe.ts';
 import { DocumentError } from './errors.ts';

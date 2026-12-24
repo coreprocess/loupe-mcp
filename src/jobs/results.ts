@@ -1,11 +1,12 @@
 import { createHash } from 'node:crypto';
+import { isArtifactPath } from '../artifacts/paths.ts';
 import type { ReadResult } from '../reading/types.ts';
 import type { DocumentState, JobRecord, JobState, JobStatus, PageEntry } from './model.ts';
 
 /**
- * The result files and the manifest (concept §2, §6.6). A result file holds one `<page number="N">`
- * element per page; the page index records each element's byte range, so a window or a `curl -r`
- * fetches single pages.
+ * The result files and the overview an export adds to them (concept §2, §6.6). A result file holds one
+ * `<page number="N">` element per page; the page index records each element's byte range, so a window
+ * reads single pages.
  */
 
 export const extensionOf = (format: ReadResult['format']): string => (format === 'markdown' ? 'md' : 'html');
@@ -30,9 +31,31 @@ export const renderResult = (result: ReadResult): { body: Buffer; pages: PageEnt
 /** The content of a `<page>` element. */
 export const pageContent = (element: string): string => element.replace(PAGE_OPEN, '').replace(PAGE_CLOSE, '');
 
-/** The download path of a document's result, relative to the manifest and percent-encoded. */
-export const resultPath = (name: string, format: ReadResult['format']): string =>
-    `documents/${encodeURIComponent(name)}.${extensionOf(format)}`;
+/** The overview's path in an export. */
+export const OVERVIEW_PATH = 'manifest.json';
+
+/** The folders above a path: `a` and `a/b` of `a/b/c`. */
+const foldersAbove = (path: string): string[] => {
+    const segments = path.split('/');
+    return segments.slice(1).map((_, index) => segments.slice(0, index + 1).join('/'));
+};
+
+/**
+ * The paths of the results in an export, in the order of the documents; undefined for a document without
+ * one. It is `documents/`, the document's own path and the extension. The document's number replaces a
+ * path that gets too long or was not valid, and one that is a folder of another result.
+ */
+export const resultPaths = (job: JobRecord, state: JobState): (string | undefined)[] => {
+    const own = state.documents.map(({ status, format }, index) => {
+        const name = job.files[index]?.name;
+        return status === 'succeeded' && format && name ? `documents/${name}.${extensionOf(format)}` : undefined;
+    });
+    const folders = new Set(own.flatMap((path) => (path ? foldersAbove(path) : [])));
+    return own.map((path, index) => {
+        if (!path || (isArtifactPath(path) && !folders.has(path))) return path;
+        return `documents-by-number/${index + 1}${path.slice(path.lastIndexOf('.'))}`;
+    });
+};
 
 /** How many pages each method produced. */
 export const methodCounts = (pages: PageEntry[]): Record<string, number> => {
@@ -44,7 +67,7 @@ export const methodCounts = (pages: PageEntry[]): Record<string, number> => {
 export const jobStatusOf = (job: JobRecord, state: JobState, now = Date.now()): JobStatus =>
     now > Date.parse(job.expiresAt) ? 'expired' : state.status;
 
-const documentEntry = (job: JobRecord, document: DocumentState, index: number) => {
+const overviewEntry = (job: JobRecord, document: DocumentState, index: number, path: string | undefined) => {
     const file = job.files[index];
     return {
         name: file?.name,
@@ -52,10 +75,10 @@ const documentEntry = (job: JobRecord, document: DocumentState, index: number) =
         type: file?.type,
         sourceBytes: file?.bytes,
         sourceSha256: file?.sha256,
-        ...(document.status === 'succeeded' && document.format && file
+        ...(path
             ? {
                   format: document.format,
-                  path: resultPath(file.name, document.format),
+                  path,
                   bytes: document.bytes,
                   sha256: document.sha256,
                   pages: document.pages,
@@ -65,13 +88,14 @@ const documentEntry = (job: JobRecord, document: DocumentState, index: number) =
     };
 };
 
-export const manifestOf = (job: JobRecord, state: JobState) => ({
-    version: 1,
+/** What an export holds: every document of the job, also those that failed, with the path of its result. */
+export const overviewOf = (job: JobRecord, state: JobState, paths: readonly (string | undefined)[]) => ({
+    version: 2,
     jobId: job.jobId,
+    source: job.source,
     quality: job.quality,
-    status: jobStatusOf(job, state),
-    documents: state.documents.map((document, index) => documentEntry(job, document, index)),
+    status: state.status,
+    documents: state.documents.map((document, index) => overviewEntry(job, document, index, paths[index])),
     createdAt: job.createdAt,
-    ...(state.completedAt ? { completedAt: state.completedAt } : {}),
-    expiresAt: job.expiresAt,
+    completedAt: state.completedAt,
 });

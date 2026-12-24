@@ -9,7 +9,6 @@ provider "azuread" {}
 
 variable "resource_group_name" { type = string }
 variable "container_app_environment_id" { type = string }
-variable "key_vault_id" { type = string }
 variable "document_intelligence_id" { type = string }
 variable "openai_id" { type = string }
 variable "user_group_object_id" { type = string }
@@ -21,8 +20,8 @@ module "loupe" {
   resource_group_name          = var.resource_group_name
   location                     = "westeurope"
   container_app_environment_id = var.container_app_environment_id
-  key_vault_id                 = var.key_vault_id
   public_url                   = "https://loupe.example.com"
+  artifact_hosts               = ["https://lighttable.example.com"]
 
   document_intelligence = {
     id       = var.document_intelligence_id

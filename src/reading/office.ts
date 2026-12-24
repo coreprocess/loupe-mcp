@@ -1,6 +1,6 @@
-import { DOCM_MAIN_PART, DOCX_MAIN_PART } from '../uploads/detect.ts';
-import { DOCUMENT_TYPES, type DocumentType } from '../uploads/types.ts';
-import { bufferReader, readZipDirectory, readZipEntry, replaceZipEntry, ZipError } from '../uploads/zip.ts';
+import { DOCM_MAIN_PART, DOCX_MAIN_PART } from '../documents/detect.ts';
+import { DOCUMENT_TYPES, type DocumentType } from '../documents/types.ts';
+import { bufferReader, readZipDirectory, readZipEntry, replaceZipEntry, ZipError } from '../documents/zip.ts';
 import { DocumentError } from './errors.ts';
 
 const CONTENT_TYPES = '[Content_Types].xml';

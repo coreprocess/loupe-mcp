@@ -2,46 +2,19 @@ import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import { parseIsoDuration } from '../../src/core/duration.ts';
 import { LoupeError } from '../../src/core/errors.ts';
-import { isId, newId } from '../../src/core/ids.ts';
+import { isJobId, newJobId } from '../../src/core/ids.ts';
+import { forEachParallel } from '../../src/core/parallel.ts';
 import { Semaphore } from '../../src/core/semaphore.ts';
-import { Signer } from '../../src/core/signing.ts';
 import { includesPage, parsePageSelection, selectPages, toPageSpec } from '../../src/reading/pages.ts';
-import { decodeFileName } from '../../src/uploads/names.ts';
 
 const isInvalid = (error: unknown) => error instanceof LoupeError && error.code === 'invalid_argument';
 
-describe('signed URL tokens', () => {
-    const signer = new Signer(Buffer.alloc(32, 7));
-    const payload = { id: 'u_abc', user: 'user-1', expires: 2_000_000_000 };
-
-    it('round-trips a payload for its purpose', () => {
-        assert.deepEqual(signer.verify('upload', signer.sign('upload', payload)), payload);
-    });
-
-    it('never verifies a token for the other purpose', () => {
-        assert.equal(signer.verify('download', signer.sign('upload', payload)), undefined);
-        assert.equal(signer.verify('upload', signer.sign('download', payload)), undefined);
-    });
-
-    it('rejects tampered tokens and other keys', () => {
-        const token = signer.sign('download', payload);
-        const [body, mac] = token.split('.') as [string, string];
-        const forged = Buffer.from(JSON.stringify({ i: 'j_other', u: 'user-1', e: 2_000_000_000 })).toString(
-            'base64url'
-        );
-        assert.equal(signer.verify('download', `${forged}.${mac}`), undefined);
-        assert.equal(signer.verify('download', `${body}.${mac.slice(1)}`), undefined);
-        assert.equal(signer.verify('download', `${body}`), undefined);
-        assert.equal(new Signer(Buffer.alloc(32, 8)).verify('download', token), undefined);
-    });
-});
-
 describe('ids and durations', () => {
-    it('creates unguessable ids per kind', () => {
-        const id = newId('job');
-        assert.ok(isId('job', id));
-        assert.ok(!isId('upload', id));
-        assert.notEqual(newId('job'), id);
+    it('creates unguessable job ids', () => {
+        const id = newJobId();
+        assert.ok(isJobId(id));
+        assert.ok(!isJobId(`${id}/../x`));
+        assert.notEqual(newJobId(), id);
     });
 
     it('parses ISO 8601 durations', () => {
@@ -69,6 +42,46 @@ describe('semaphore', () => {
     });
 });
 
+describe('parallel tasks', () => {
+    const never = () => new AbortController().signal;
+
+    it('runs every item, at most the given number at once', async () => {
+        let running = 0;
+        let peak = 0;
+        const done: number[] = [];
+        await forEachParallel([1, 2, 3, 4, 5], 2, never(), async (item, index) => {
+            peak = Math.max(peak, ++running);
+            await new Promise((resolve) => setTimeout(resolve, 5));
+            running--;
+            done.push(item * 10 + index);
+        });
+        assert.equal(peak, 2);
+        assert.deepEqual(done.sort(), [10, 21, 32, 43, 54]);
+    });
+
+    it('stops the others at the first failure and throws it', async () => {
+        const started: number[] = [];
+        const task = async (item: number, _index: number, signal: AbortSignal) => {
+            started.push(item);
+            if (item === 2) throw new Error('second');
+            await new Promise((_resolve, reject) => {
+                signal.addEventListener('abort', () => reject(new Error('stopped')), { once: true });
+            });
+        };
+        await assert.rejects(forEachParallel([1, 2, 3, 4], 2, never(), task), /second/);
+        assert.deepEqual(started, [1, 2]);
+    });
+
+    it('ends with the reason of its signal', async () => {
+        const controller = new AbortController();
+        controller.abort(new Error('enough'));
+        await assert.rejects(
+            forEachParallel([1], 1, controller.signal, async () => undefined),
+            /enough/
+        );
+    });
+});
+
 describe('page selections', () => {
     it('parses, selects and compacts pages', () => {
         const ranges = parsePageSelection('1-3, 7,9-10');
@@ -81,18 +94,5 @@ describe('page selections', () => {
     it('refuses malformed selections', () => {
         for (const spec of ['', '0', '3-1', 'a', '1,,2', '1-', '200000'])
             assert.throws(() => parsePageSelection(spec), isInvalid);
-    });
-});
-
-describe('upload file names', () => {
-    it('decodes percent-encoded UTF-8', () => {
-        assert.equal(decodeFileName('Scan%20M%C3%BCller%2001.pdf'), 'Scan Müller 01.pdf');
-    });
-
-    it('refuses names that could escape or confuse', () => {
-        for (const segment of ['', '.', '..', 'a%2Fb', 'a%5Cb', 'a%00b', 'a%0Ab', '%E2%82', 'x'.repeat(256)]) {
-            assert.throws(() => decodeFileName(segment), isInvalid, segment);
-        }
-        assert.equal(decodeFileName('x'.repeat(255)).length, 255);
     });
 });

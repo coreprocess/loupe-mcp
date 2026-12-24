@@ -1,13 +1,14 @@
 import assert from 'node:assert/strict';
+import { createServer } from 'node:http';
+import type { AddressInfo } from 'node:net';
 import { Readable } from 'node:stream';
 import { after, before, describe, it } from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
-import { LoupeError } from '../../src/core/errors.ts';
+import { writeChecked } from '../../src/artifacts/content.ts';
 import type { ReadRequest, ReadResult } from '../../src/reading/types.ts';
 import { AzureBlobStore } from '../../src/store/azureblob.ts';
 import { type Azurite, startAzurite } from '../helpers/azurite.ts';
-import { body, createJobsHarness } from '../helpers/jobs.ts';
-import { makePdf } from '../helpers/pdf.ts';
+import { createJobsHarness } from '../helpers/jobs.ts';
 
 const collect = async (iterable: AsyncIterable<{ path: string }>): Promise<string[]> => {
     const out: string[] = [];
@@ -48,27 +49,87 @@ describe('azure blob store', () => {
         await store.delete('missing');
     });
 
-    it('creates write-once objects, and nothing when the body fails', async () => {
-        await store.create('once', Readable.from([Buffer.from('first')]), 'application/octet-stream');
-        await assert.rejects(
-            store.create('once', Readable.from([Buffer.from('second')]), 'application/octet-stream'),
-            (error: unknown) => error instanceof LoupeError && error.code === 'conflict'
-        );
-        assert.equal((await store.get('once'))?.toString(), 'first');
+    it('replaces only the version it is told', async () => {
+        await store.put('state', 'one', 'text/plain');
+        const etag = (await store.head('state'))?.etag ?? '';
+        const next = await store.replace('state', 'two', 'text/plain', etag);
+        assert.equal(next, (await store.head('state'))?.etag);
+        assert.equal(await store.replace('state', 'late', 'text/plain', etag), undefined);
+        assert.equal((await store.get('state'))?.toString(), 'two');
+        assert.equal(await store.replace('missing', 'x', 'text/plain', etag), undefined);
+    });
 
-        const results = await Promise.allSettled(
-            ['a', 'b', 'c'].map((value) => store.create('race', Readable.from([Buffer.alloc(5_000_000, value)]), 'x'))
-        );
-        assert.equal(results.filter((result) => result.status === 'fulfilled').length, 1);
+    it('streams objects, and nothing when the body fails', async () => {
+        await store.putStream('stream', Readable.from([Buffer.alloc(5_000_000), Buffer.from('end')]), 'x');
+        assert.equal((await store.head('stream'))?.size, 5_000_003);
+        assert.equal((await store.getRange('stream', 5_000_000, 3)).toString(), 'end');
 
         const failing = new Readable({
             read() {
                 this.push(Buffer.alloc(5_000_000));
-                this.destroy(new Error('client went away'));
+                this.destroy(new Error('the source went away'));
             },
         });
-        await assert.rejects(store.create('broken', failing, 'x'), /client went away/);
+        await assert.rejects(store.putStream('broken', failing, 'x'), /the source went away/);
         assert.equal(await store.head('broken'), undefined);
+    });
+
+    it('commits only what arrives as it was announced', async () => {
+        const expected = { size: 5_000_000, mismatch: 'not what was announced' };
+        const write = (body: Readable) => store.putStream('checked', body, 'x');
+        for (const size of [4_999_999, 5_000_001]) {
+            const body = Readable.from([Buffer.alloc(size)]);
+            await assert.rejects(writeChecked(body, expected, write), /not what was announced/);
+        }
+        const wrong = { ...expected, sha256: '0'.repeat(64) };
+        await assert.rejects(writeChecked(Readable.from([Buffer.alloc(5_000_000)]), wrong, write), /announced/);
+        assert.equal(await store.head('checked'), undefined);
+        const sha256 = await writeChecked(Readable.from([Buffer.alloc(5_000_000)]), expected, write);
+        assert.match(sha256, /^[0-9a-f]{64}$/);
+        assert.equal((await store.head('checked'))?.size, 5_000_000);
+    });
+
+    it('reads an object as one version while it is overwritten', async () => {
+        const versions = ['short', 'long'.repeat(5000)];
+        let writing = true;
+        await store.put('jobs/j_x/state.json', 'short', 'application/json');
+        const writer = (async () => {
+            for (let i = 0; writing; i++) {
+                await store.put('jobs/j_x/state.json', versions[i % 2] ?? '', 'application/json');
+            }
+        })();
+        try {
+            for (let i = 0; i < 300; i++) {
+                const body = (await store.get('jobs/j_x/state.json'))?.toString('utf8') ?? '';
+                assert.ok(versions.includes(body), `read ${body.length} bytes of no version`);
+            }
+        } finally {
+            writing = false;
+            await writer;
+        }
+    });
+
+    it('stops a read that stalls, before or within its body, when it is aborted', async () => {
+        for (const sendsHeaders of [false, true]) {
+            const stalling = createServer((_req, res) => {
+                if (sendsHeaders) res.writeHead(200, { 'content-length': '10', etag: '"1"' }).write('start');
+            });
+            await new Promise<void>((resolve) => stalling.listen(0, '127.0.0.1', resolve));
+            const { port } = stalling.address() as AddressInfo;
+            const connectionString = azurite.connectionString.replace(
+                /BlobEndpoint=http:\/\/[^/]+/,
+                `BlobEndpoint=http://127.0.0.1:${port}`
+            );
+            try {
+                const started = Date.now();
+                const stalled = new AzureBlobStore({ connectionString, container: 'store' });
+                await assert.rejects(stalled.get('a', AbortSignal.timeout(500)), { name: 'AbortError' });
+                assert.ok(Date.now() - started < 3000);
+            } finally {
+                stalling.closeAllConnections();
+                stalling.close();
+            }
+        }
     });
 
     it('leases objects to one holder at a time', async () => {
@@ -100,13 +161,7 @@ describe('azure blob store', () => {
         });
         const harness = await createJobsHarness(slow, { store: shared, limits: { analysisConcurrency: 1 } });
         try {
-            const { uploadId } = await harness.uploads.create({ oid: 'user-1' });
-            for (const name of ['a.pdf', 'b.pdf', 'c.pdf'])
-                await harness.uploads.put(uploadId, name, body(makePdf([name])), undefined);
-            const job = await harness.jobs.submit(
-                { oid: 'user-1' },
-                { uploadId, quality: 'fast', files: undefined, language: undefined, pages: undefined }
-            );
+            const job = await harness.submit({ path: await harness.directory(['a.pdf', 'b.pdf', 'c.pdf']) });
 
             const first = harness.runner;
             first.start();
