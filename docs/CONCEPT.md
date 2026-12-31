@@ -80,7 +80,7 @@ artifact service ◀────────────────────
 - **Store:** Loupe's own Blob container holds the copied documents, job state and results, and deletes them after a retention period. Replicas share no other state: any replica answers any tool call from the store.
 - **Job runners:** every replica runs jobs. A job is leased to one replica at a time, and another replica takes it over when the lease lapses (§6.4).
 - **Transport:** MCP Streamable HTTP for deployed instances, and stdio for local use. In stdio mode the store is a local directory, Loupe opens no port, and the tools take paths of the machine in place of links; links work as well when an artifact service is configured.
-- **Tech stack:** TypeScript on Node.js 24, as Periscope (§9.1).
+- **Tech stack:** TypeScript on Node.js 26, as Periscope (§9.1).
 
 ---
 
@@ -452,7 +452,7 @@ Loupe uses **its own user-assigned managed identity**:
 ### 8.1 Image
 
 - `ghcr.io/coreprocess/loupe-mcp:<semver>`, public, built by GitHub Actions on each tag, with SBOM and provenance attestation. Deployments pin the version or digest.
-- A slim Node 24 image: sharp and the canvas bring prebuilt native binaries for amd64 and arm64; pdf.js and the HEIC decoder are JavaScript and WebAssembly. CI builds the image on every change and checks that it starts.
+- A slim Node 26 image: sharp and the canvas bring prebuilt native binaries for amd64 and arm64; pdf.js and the HEIC decoder are JavaScript and WebAssembly. CI builds the image on every change and checks that it starts.
 - The same image runs in stdio mode for local development (`docker run -i …`, with a mounted store directory).
 
 ### 8.2 Reference deployment on Azure
@@ -481,11 +481,11 @@ A reusable module in this repository (`terraform/`). It takes the Container Apps
 
 ### 9.1 Technology choices
 
-**TypeScript on Node.js 24**, the same stack as Periscope, for the same reasons: the teams that run it, the reference MCP SDK, and first-class Azure SDKs. The pipeline it takes over is TypeScript already.
+**TypeScript on Node.js 26**, the same stack as Periscope, for the same reasons: the teams that run it, the reference MCP SDK, and first-class Azure SDKs. The pipeline it takes over is TypeScript already.
 
 | Area                   | Choice                                                                    | Notes                                                                                             |
 | ---------------------- | ------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------- |
-| Runtime and tooling    | Node.js 24 LTS, TypeScript (strict, type stripping), pnpm, Biome, `node:test`, Testcontainers |                                                                         |
+| Runtime and tooling    | Node.js 26 LTS, TypeScript (strict, type stripping), pnpm, Biome, `node:test`, Testcontainers |                                                                         |
 | HTTP                   | Express 5                                                                 | `/mcp`, sign-in and the health check                                                              |
 | MCP                    | `@modelcontextprotocol/server`, `/express`, `/node` (v2 SDK)              | Stateless Streamable HTTP and stdio; bearer validation on `jose`                                  |
 | Validation             | `zod`                                                                     | Configuration and tool schemas                                                                    |

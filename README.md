@@ -36,7 +36,7 @@ export_result("j_4fKq9…", "https://lighttable.example.com/l/…")           �
 
 ## Run locally (stdio)
 
-Requires Node.js 24, pnpm, and an Azure Document Intelligence resource plus an Azure OpenAI deployment of a vision model.
+Requires Node.js 26, pnpm, and an Azure Document Intelligence resource plus an Azure OpenAI deployment of a vision model.
 
 ```bash
 pnpm install

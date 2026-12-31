@@ -1,8 +1,9 @@
 # syntax=docker/dockerfile:1.7
 
-FROM node:24.22.1-bookworm-slim AS base
+FROM node:26.15.1-trixie-slim AS base
 WORKDIR /app
-RUN corepack enable
+# Node.js no longer brings Corepack, so npm installs it. Corepack takes the version of pnpm from package.json.
+RUN npm install --global corepack@0.37.0 && corepack enable
 COPY package.json pnpm-lock.yaml ./
 
 # Production dependencies only, installed from scratch. sharp and the canvas bring prebuilt native
@@ -16,7 +17,7 @@ COPY tsconfig.json tsconfig.build.json ./
 COPY src ./src
 RUN pnpm build
 
-FROM node:24.22.1-bookworm-slim
+FROM node:26.15.1-trixie-slim
 ARG LOUPE_VERSION=dev
 LABEL org.opencontainers.image.source="https://github.com/coreprocess/loupe-mcp" \
       org.opencontainers.image.description="MCP server that reads documents for AI agents: OCR of PDFs, scans, photos and Office files" \
